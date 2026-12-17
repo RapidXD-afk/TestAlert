@@ -1,0 +1,60 @@
+# Sends the same PVR request three different ways and prints what PVR answers to each.
+# Run it by hand: Actions tab -> "PVR diagnose" -> Run workflow.
+name: PVR diagnose
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Who owns this server's IP address?
+        run: curl -s https://ipinfo.io/org || true
+      - name: Try PVR three ways
+        run: |
+          python - <<'PY'
+          import asyncio, json, urllib.error, urllib.request
+          from providers.pvr import API, DELHI, NO_CITY, _headers
+
+          url = f"{API}/content/city"
+          body = {"lat": DELHI[0], "lng": DELHI[1]}
+          hdr = _headers(NO_CITY)
+
+          def plain_python():
+              req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=hdr, method="POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return r.status, r.read(200).decode("utf-8", "replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read(200).decode("utf-8", "replace")
+              except Exception as e:
+                  return "ERROR", repr(e)
+
+          async def curl(profile):
+              from curl_cffi.requests import AsyncSession
+              kw = {"impersonate": profile} if profile else {}
+              try:
+                  async with AsyncSession(**kw) as s:
+                      r = await s.post(url, json=body, headers=hdr, timeout=20)
+                      return r.status_code, r.text[:200]
+              except Exception as e:
+                  return "ERROR", repr(e)
+
+          async def main():
+              results = [
+                  ("A. plain Python (what the open-source PVR tools use)", plain_python()),
+                  ("B. curl, no browser disguise", await curl(None)),
+                  ("C. curl pretending to be Chrome (what my bot does)", await curl("chrome")),
+              ]
+              for name, (status, text) in results:
+                  print(f"\n{name}\n   status: {status}\n   reply : {text!r}")
+
+          asyncio.run(main())
+          PY
